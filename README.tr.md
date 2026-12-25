@@ -3,96 +3,138 @@
 | [English](README.md) | Türkçe |
 |---|---|
 
-Swing istemcisi ve birden fazla istemciyi destekleyen sunucusuyla Java masaüstü sohbet uygulaması. Kullanıcılar ortak lobiye katılabilir ve kanallar arasında geçiş yapabilir.
+Swing istemcisi ve birden fazla istemciyi destekleyen sunucusuyla Java masaüstü sohbet uygulaması.
 
 ## Özellikler
 
-- Swing masaüstü istemcisi
-- 100 kanal; kullanıcılar ortak lobi olan `16` numaralı kanala bağlanır
-- Canlı kanal doluluk bilgisi ve `kullanici@kanal` biçiminde kullanıcı listesi
-- Sunucuda ayarlanabilir istemci sınırı (varsayılan: `100`)
-- Özel kanallarda en fazla iki kullanıcı
-- Basit, satır tabanlı istemci/sunucu protokolü
+- Sunucu sertifikası doğrulanan TLS bağlantısı üzerinden hesap oluşturma ve parolayla giriş
+- 100 kanal; `16` numaralı ortak lobi ve diğer kanallarda iki kişi sınırı
+- Alıcı çevrimdışıyken gönderilenler dahil özel mesajlar
+- Kullanıcıya özel mesaj geçmişi, okunmamış sayısı, elle okundu işaretleme ve 30 günlük saklama
+- Bağlantı durumu, otomatik yeniden bağlanma, açık/koyu tema ve canlı kullanıcı/kanal listeleri
+- Maven Wrapper ve otomatik protokol, depolama ve sunucu entegrasyon testleri
 
 ## Gereksinimler
 
-- Java 17 veya üzeri
-- Tek tıkla başlatıcı için Windows PowerShell
+- `java` ve `keytool` içeren JDK 17 veya üzeri
+- Maven ve bağımlılıkları indirmek için ilk derlemede internet bağlantısı
+- Aşağıdaki örnekler ve başlatıcı için Windows PowerShell
+- Yönetici tarafından sağlanan PKCS12 sunucu anahtar deposu ve istemci güven deposu
+
+**Uyumluluk değişikliği:** bu sürüm TLS ve hesap gerektirir. Eski, şifresiz istemciler bağlanamaz.
+
+## TLS kurulumu
+
+Sunucu yöneticisi, özel anahtarı ve sertifikayı içeren bir PKCS12 anahtar deposu sağlamalıdır. Her istemcide güvenilen sertifika veya sertifika otoritesini içeren ayrı bir PKCS12 güven deposu bulunmalıdır. İstemcide girilen sunucu adı, sertifikanın alternatif adlarından biriyle eşleşmelidir. Sertifikayı güvenli bir kanaldan dağıtıp parmak izini doğrulayın; **özel anahtar deposunu ve parolasını istemcilerle paylaşmayın**.
+
+### Yerel deneme sertifikası
+
+Aşağıdaki örnek `localhost` ve `127.0.0.1` için kendinden imzalı sertifika oluşturur. Yerel deneme içindir; paylaşılan ağdaki sertifika yönetiminin yerine geçmez. Komutları proje klasöründeki PowerShell'de çalıştırın:
+
+```powershell
+$env:CHAT_KEYSTORE = Join-Path (Get-Location) 'server.p12'
+$env:CHAT_TRUSTSTORE = Join-Path (Get-Location) 'trust.p12'
+$securePassword = Read-Host 'Yerel anahtar deposu parolası' -AsSecureString
+$pointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($securePassword)
+try {
+    $env:CHAT_KEYSTORE_PASSWORD = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($pointer)
+} finally {
+    [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($pointer)
+}
+$env:CHAT_TRUSTSTORE_PASSWORD = $env:CHAT_KEYSTORE_PASSWORD
+keytool -genkeypair -alias chat -keyalg RSA -keysize 3072 -validity 365 -storetype PKCS12 -keystore $env:CHAT_KEYSTORE -storepass:env CHAT_KEYSTORE_PASSWORD -keypass:env CHAT_KEYSTORE_PASSWORD -dname "CN=localhost" -ext "SAN=DNS:localhost,IP:127.0.0.1"
+keytool -exportcert -rfc -alias chat -keystore $env:CHAT_KEYSTORE -storepass:env CHAT_KEYSTORE_PASSWORD -file server.crt
+keytool -importcert -noprompt -alias chat -storetype PKCS12 -keystore $env:CHAT_TRUSTSTORE -storepass:env CHAT_TRUSTSTORE_PASSWORD -file server.crt
+```
+
+Anahtar deposu için en az altı karakterlik bir parola kullanın. Dosyayı ve parolasını gizli tutun. Gerçek kullanımda sunucunun gerçek adına ait sertifika kullanın ve sertifikaya güvenmeden önce bağımsız olarak doğrulayın. Başka bir istemci makinesine yalnızca açık sertifikanın güven deposuna aktarılması gerekir.
+
+Başlatmadan önce süreç ortam değişkenlerini ayarlayın:
+
+| Süreç | Değişken | Açıklama |
+|---|---|---|
+| Sunucu | `CHAT_KEYSTORE` | PKCS12 anahtar deposu yolu |
+| Sunucu | `CHAT_KEYSTORE_PASSWORD` | Depo ve özel anahtar parolası |
+| Sunucu | `CHAT_DATA_DIR` | İsteğe bağlı veritabanı klasörü; varsayılan çalışma klasöründeki `data` |
+| İstemci | `CHAT_TRUSTSTORE` | PKCS12 güven deposu yolu |
+| İstemci | `CHAT_TRUSTSTORE_PASSWORD` | Güven deposu parolası |
+
+Dosyaları, ortam değişkenlerini ve veritabanı yedeklerini işletim sistemi izinleriyle koruyun. Parolalar ve sertifika dosyaları depoya dahil değildir. İstemci değişkenlerini her istemci ortamında ayrı ayarlayın; istemcilerin sunucu anahtar deposu değişkenlerine ihtiyacı yoktur.
 
 ## Çalıştırma
 
-### Windows
+### Windows başlatıcısı
 
-Uygulamayı derlemek, sunucuyu başlatmak ve iki istemci penceresi açmak için `start_chat.bat` dosyasına çift tıklayın. İstemci sayısını, portu ve sunucu sınırını parametrelerle de ayarlayabilirsiniz:
+Dört TLS değişkenini **aynı PowerShell oturumunda** ayarladıktan sonra:
 
 ```powershell
-.\start_chat.bat -ClientCount 3 -Port 5000 -MaxClients 100
+.\start_chat.bat -ClientCount 2 -Port 5000 -MaxClients 100
 ```
 
-İstemcide sunucu adresini, portu ve kullanıcı adını girip **Connect** seçeneğine tıklayın. Sohbet etmek için mesaj kutusunu, kanal değiştirmek için **Go channel** alanını kullanın.
+Başlatıcı projeyi derler, sunucu terminalini açar, portu bekler ve istenen sayıda istemci penceresi açar. Batch dosyasına çift tıklamak yalnızca değişkenler Explorer'ın başlattığı süreçte zaten mevcutsa çalışır.
 
 ### Terminalden manuel başlatma
 
-Proje klasöründe PowerShell açıp Java kaynak dosyalarını derleyin:
+Proje klasöründe uygulamayı derleyip çalışma zamanı sınıf yolunu oluşturun:
 
 ```powershell
-New-Item -ItemType Directory -Force out | Out-Null
-$javaFiles = Get-ChildItem -Path src\main\java -Recurse -Filter *.java | ForEach-Object { $_.FullName }
-javac -d out $javaFiles
-if ($LASTEXITCODE -ne 0) { throw "Compilation failed." }
+.\mvnw.cmd -DskipTests package dependency:build-classpath "-Dmdep.outputFile=target\classpath.txt" "-DincludeScope=runtime"
 ```
 
-Aynı terminalde sunucuyu başlatın. İsteğe bağlı parametreler port ve en fazla istemci sayısıdır:
+Sunucu TLS değişkenlerinin ayarlı olduğu terminalde sunucuyu başlatın:
 
 ```powershell
-java -cp out com.wirelesschat.server.ChatServerMain 5000 100
+$classpath = "target\classes;" + (Get-Content -Raw target\classpath.txt).Trim()
+java -cp $classpath com.wirelesschat.server.ChatServerMain 5000 100
 ```
 
-Proje klasöründe ikinci bir PowerShell penceresi açıp istemciyi başlatın:
+İstemci güven deposu değişkenlerinin ayarlı olduğu başka bir terminalde istemciyi başlatın:
 
 ```powershell
-java -cp out com.wirelesschat.client.ChatClientMain
+$classpath = "target\classes;" + (Get-Content -Raw target\classpath.txt).Trim()
+java -cp $classpath com.wirelesschat.client.ChatClientMain
 ```
 
-Daha fazla istemci açmak için istemci komutunu başka bir terminalde yeniden çalıştırın. Bağlantı ekranında `localhost` ve `5000` portunu kullanın. Sohbet ederken sunucu terminali açık kalmalıdır.
+Ek istemcileri ayrı terminallerde başlatın. Yukarıdaki yerel sertifika için `localhost` ve `5000` portunu kullanın.
 
-## Proje yapısı
+### Uygulamayı deneyin
 
-- `server` — sunucu başlangıcı ve kanal yönetimi
-- `client` — masaüstü istemcisi başlangıcı, Swing arayüzü ve ağ katmanı
-- `common` — protokol yardımcıları
+1. Her istemcide farklı bir kullanıcı adı ve parola girin, **Create account** seçeneğini işaretleyip **Connect** düğmesine basın. Sonraki girişlerde **Create account** işaretini kaldırın.
+2. Kanal mesajı gönderin veya özel mesaj için **Private to** alanına başka bir hesabın kullanıcı adını yazın. Çevrimdışı alıcı mesajı sonraki girişinde alır.
+3. Okunmamış mesajları **Mark read** ile işaretleyin, **Go channel** ile kanal değiştirin ve **Dark theme** ile temayı değiştirin.
+4. Beklenmedik bağlantı kopmalarında yeniden denemek için **Auto reconnect** seçili kalsın. Denemeyi durdurmak için **Disconnect** kullanın.
+
+Kullanıcı adları 3–20 ASCII harf, rakam, `_` veya `-` içermelidir; yeni hesap parolaları 12–128 karakter olmalıdır. Henüz parola sıfırlama veya hesap kurtarma yoktur.
+
+### Testler
+
+```powershell
+.\mvnw.cmd test
+```
+
+Testler geçici sertifikalar, güven depoları, hesaplar ve veritabanları oluşturur; çalışan sunucunun verilerini kullanmaz.
+
+## Mimari
+
+```mermaid
+flowchart LR
+    UI["Swing istemcisi"] --> Client["İstemci ağ katmanı"]
+    Client <-->|"TLS + satır protokolü"| Server["Sohbet sunucusu"]
+    Other["Diğer istemciler"] <-->|"TLS + satır protokolü"| Server
+    Server --> State["Çevrimiçi kullanıcılar ve kanal doluluğu"]
+    Server --> Database["H2 hesap ve mesaj geçmişi"]
+```
+
+Parolalar rastgele tuzlu PBKDF2-HMAC-SHA256 özetleri olarak saklanır. Sunucu mesajları saklar ve okuyabilir: TLS **aktarım şifrelemesidir**, uçtan uca şifreleme değildir ve H2 veritabanı diskte şifreli değildir. Veri klasörüne ve yedeklere erişimi sınırlandırın.
+
+Geçmişte kanal mesajlarını yalnızca gönderen ve mesaj gönderilirken kanalda bulunan alıcılar, özel mesajları ise yalnızca gönderen ve alıcı görür. İki kişilik kanala sonradan katılan kişi eski mesajları okuyamaz. Kanal kapasitesi bir davet veya erişim kontrol sistemi **değildir**: hesabı olan herkes boş kanala katılabilir. 30 günden eski veriler geçmişte gösterilmez; sunucu başlangıcında ve saatlik temizlikte silinir. Yedeklerde ve veritabanının boş alanında kopyalar kalabilir.
 
 ## Protokol özeti
 
-İstemciden sunucuya:
+Komutlar TLS üzerinden UTF-8 kullanır. Metin ve parolalar çerçeveleme için Base64 ile kodlanır; Base64 şifreleme değildir.
 
-- `HELLO|username`
-- `MSG|base64(message)`
-- `SWITCH|channelNumber`
-- `LIST`
-- `BYE`
+İstemciden sunucuya: `REGISTER|username|base64(password)`, `LOGIN|username|base64(password)`, `MSG|base64(text)`, `DM|recipient|base64(text)`, `SWITCH|channel`, `READ|messageId`, `LIST`, `BYE`.
 
-Sunucudan istemciye:
+Sunucudan istemciye: `CONNECTED|channel|channelCount`, `STORED|id|sender|recipient|channel|epochMillis|base64(text)|unread`, `HISTORY_END`, `READACK|messageId`, `SYSTEM|base64(text)`, `USERLIST|base64(users)`, `CHANNELS|base64(channels)`, `ERROR|code`. Kanal mesajlarında alıcı alanı, özel mesajlarda kanal alanı boştur.
 
-- `CONNECTED|currentChannel|totalChannels`
-- `MESSAGE|channel|from|epochMillis|base64(message)`
-- `SYSTEM|base64(text)`
-- `USERLIST|base64(user1@channel,user2@channel,...)`
-- `CHANNELS|base64(1:occupancy,2:occupancy,...)`
-- `ERROR|code`
-
-## Mevcut kurallar ve kısıtlamalar
-
-- Kullanıcı adları 3–20 karakter olmalı; yalnızca harf, rakam, `_` veya `-` içerebilir.
-- `16` numaralı kanal ortak lobidir. Diğer kanallarda en fazla iki kullanıcı bulunabilir.
-- Mesajlar saklanmaz; istemciler bağlantıyı kestiğinde veya sunucu durduğunda sohbet geçmişi kaybolur.
-- Mevcut protokol, aktarım şifrelemesi veya kullanıcı kimlik doğrulaması sağlamaz.
-
-## Gelecekte eklenebilecek iyileştirmeler
-
-- Kullanıcı kontrollü saklama ve saklama süresiyle özel mesajlar ve sohbet geçmişi eklemek.
-- Yeniden bağlanma desteği ve istemcide daha anlaşılır bağlantı durumu eklemek.
-- Kanal kapasitesi, kullanıcı adı doğrulaması ve protokol işleyişi için otomatik testler eklemek.
-- Güvenilir yerel ağ dışında kullanımdan önce kimlik doğrulama ve şifreli bağlantı eklemek.
-
-Bunlar öneridir; uygulamada şu anda bulunan özellikler değildir.
+Bu bir eğitim uygulamasıdır; bağımsız denetimden geçmiş bir güvenlik ürünü değildir. Parola sıfırlama, hesap silme, sunucu genelinde giriş hızı sınırlaması veya uçtan uca şifreleme henüz yoktur.

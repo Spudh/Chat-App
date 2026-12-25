@@ -1,0 +1,9 @@
+/data/
+/out/
+/target/
+/server.crt
+*.p12
+*.jks
+*.pfx
+*.pem
+*.key

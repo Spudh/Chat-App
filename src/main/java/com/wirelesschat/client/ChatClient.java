@@ -2,34 +2,50 @@ package com.wirelesschat.client;
 
 import com.wirelesschat.common.ProtocolUtil;
 
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLParameters;
+import javax.net.ssl.SSLSocket;
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
-import java.net.Socket;
+import java.net.InetSocketAddress;
+import java.net.SocketException;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class ChatClient {
-    private static final DateTimeFormatter TIME_FORMAT = DateTimeFormatter.ofPattern("HH:mm:ss")
+    private static final DateTimeFormatter TIME_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
             .withZone(ZoneId.systemDefault());
+    private static final Pattern CHANNEL_SWITCHED = Pattern.compile("^Switched to channel (\\d{1,3})\\.$");
 
-    private Socket socket;
+    public record StoredMessage(long id, String sender, String recipient, Integer channel,
+                                String at, String body, boolean unread) { }
+
+    private volatile SSLSocket socket;
     private BufferedReader reader;
     private BufferedWriter writer;
     private Thread listenThread;
     private volatile boolean running;
+    private boolean cancelled;
     private volatile int currentChannel = 16;
 
     public interface Listener {
         void onConnected(int channel, int channelCount);
 
-        void onMessage(String from, int channel, String message, String at);
+        void onMessage(StoredMessage message);
+
+        void onReadAcknowledged(long id);
+
+        void onHistoryComplete();
 
         void onSystem(String text);
 
@@ -42,43 +58,87 @@ public class ChatClient {
         void onDisconnected();
     }
 
-    public void connect(String host, int port, String username, Listener listener) throws IOException {
-        socket = new Socket(host, port);
-        reader = new BufferedReader(new InputStreamReader(socket.getInputStream()));
-        writer = new BufferedWriter(new OutputStreamWriter(socket.getOutputStream()));
-        running = true;
-
-        sendLine("HELLO|" + username);
+    public void connect(String host, int port, String username, char[] password, boolean register,
+                        SSLContext tls, Listener listener) throws IOException {
+        SSLSocket newSocket = (SSLSocket) tls.getSocketFactory().createSocket();
+        synchronized (this) {
+            if (cancelled || socket != null) {
+                newSocket.close();
+                throw new SocketException("Connection already closed or started");
+            }
+            socket = newSocket;
+        }
+        try {
+            newSocket.connect(new InetSocketAddress(host, port), 5000);
+            newSocket.setSoTimeout(5000);
+            SSLParameters parameters = newSocket.getSSLParameters();
+            parameters.setEndpointIdentificationAlgorithm("HTTPS");
+            newSocket.setSSLParameters(parameters);
+            newSocket.startHandshake();
+            newSocket.setSoTimeout(0);
+            synchronized (this) {
+                if (cancelled) {
+                    throw new SocketException("Connection cancelled");
+                }
+                reader = new BufferedReader(new InputStreamReader(newSocket.getInputStream(), StandardCharsets.UTF_8));
+                writer = new BufferedWriter(new OutputStreamWriter(newSocket.getOutputStream(), StandardCharsets.UTF_8));
+                running = true;
+            }
+            sendLine((register ? "REGISTER|" : "LOGIN|") + username + "|" + ProtocolUtil.encode(new String(password)));
+        } catch (IOException | RuntimeException e) {
+            running = false;
+            closeSocket();
+            throw e;
+        }
 
         listenThread = new Thread(() -> listenLoop(listener), "chat-client-listener");
         listenThread.setDaemon(true);
         listenThread.start();
     }
 
-    public void sendMessage(String message) {
-        if (!running || message == null || message.isBlank()) {
+    public void sendMessage(String message) throws IOException {
+        if (!running) {
+            throw new IOException("Not connected");
+        }
+        if (message == null || message.isBlank()) {
             return;
         }
         sendLine("MSG|" + ProtocolUtil.encode(message));
     }
 
-    public void switchChannel(int channel) {
+    public void switchChannel(int channel) throws IOException {
         if (!running) {
-            return;
+            throw new IOException("Not connected");
         }
         sendLine("SWITCH|" + channel);
     }
 
-    public void requestLists() {
+    public void sendDirectMessage(String recipient, String message) throws IOException {
         if (!running) {
-            return;
+            throw new IOException("Not connected");
+        }
+        sendLine("DM|" + recipient + "|" + ProtocolUtil.encode(message));
+    }
+
+    public void markRead(long messageId) throws IOException {
+        if (!running) {
+            throw new IOException("Not connected");
+        }
+        sendLine("READ|" + messageId);
+    }
+
+    public void requestLists() throws IOException {
+        if (!running) {
+            throw new IOException("Not connected");
         }
         sendLine("LIST");
     }
 
     public void disconnect() {
+        synchronized (this) {
+            cancelled = true;
+        }
         running = false;
-        sendLine("BYE");
         closeSocket();
     }
 
@@ -102,19 +162,33 @@ public class ChatClient {
                             listener.onConnected(currentChannel, Integer.parseInt(parts[2]));
                         }
                     }
-                    case "MESSAGE" -> {
-                        if (parts.length >= 5) {
-                            int channel = Integer.parseInt(parts[1]);
+                    case "STORED" -> {
+                        if (parts.length == 8) {
+                            long id = Long.parseLong(parts[1]);
                             String from = parts[2];
-                            long epochMillis = Long.parseLong(parts[3]);
-                            String text = ProtocolUtil.decode(parts[4]);
+                            String recipient = parts[3].isEmpty() ? null : parts[3];
+                            Integer channel = parts[4].isEmpty() ? null : Integer.parseInt(parts[4]);
+                            long epochMillis = Long.parseLong(parts[5]);
+                            String text = ProtocolUtil.decode(parts[6]);
                             String at = TIME_FORMAT.format(Instant.ofEpochMilli(epochMillis));
-                            listener.onMessage(from, channel, text, at);
+                            listener.onMessage(new StoredMessage(id, from, recipient, channel, at, text,
+                                    "1".equals(parts[7])));
                         }
                     }
+                    case "READACK" -> {
+                        if (parts.length == 2) {
+                            listener.onReadAcknowledged(Long.parseLong(parts[1]));
+                        }
+                    }
+                    case "HISTORY_END" -> listener.onHistoryComplete();
                     case "SYSTEM" -> {
                         if (parts.length >= 2) {
-                            listener.onSystem(ProtocolUtil.decode(parts[1]));
+                            String text = ProtocolUtil.decode(parts[1]);
+                            Matcher match = CHANNEL_SWITCHED.matcher(text);
+                            if (match.matches()) {
+                                currentChannel = Integer.parseInt(match.group(1));
+                            }
+                            listener.onSystem(text);
                         }
                     }
                     case "USERLIST" -> {
@@ -152,18 +226,14 @@ public class ChatClient {
         }
     }
 
-    private void sendLine(String line) {
+    private void sendLine(String line) throws IOException {
         if (writer == null) {
-            return;
+            throw new IOException("Connection is not ready");
         }
         synchronized (writer) {
-            try {
-                writer.write(line);
-                writer.newLine();
-                writer.flush();
-            } catch (IOException ignored) {
-                // Connection may be closed.
-            }
+            writer.write(line);
+            writer.newLine();
+            writer.flush();
         }
     }
 
@@ -172,8 +242,8 @@ public class ChatClient {
             if (socket != null) {
                 socket.close();
             }
-        } catch (IOException ignored) {
-            // Ignore close errors.
+        } catch (IOException e) {
+            System.err.println("Failed to close client socket: " + e.getMessage());
         }
     }
 }

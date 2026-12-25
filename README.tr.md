@@ -31,6 +31,31 @@ Uygulamayı derlemek, sunucuyu başlatmak ve iki istemci penceresi açmak için 
 
 İstemcide sunucu adresini, portu ve kullanıcı adını girip **Connect** seçeneğine tıklayın. Sohbet etmek için mesaj kutusunu, kanal değiştirmek için **Go channel** alanını kullanın.
 
+### Terminalden manuel başlatma
+
+Proje klasöründe PowerShell açıp Java kaynak dosyalarını derleyin:
+
+```powershell
+New-Item -ItemType Directory -Force out | Out-Null
+$javaFiles = Get-ChildItem -Path src\main\java -Recurse -Filter *.java | ForEach-Object { $_.FullName }
+javac -d out $javaFiles
+if ($LASTEXITCODE -ne 0) { throw "Compilation failed." }
+```
+
+Aynı terminalde sunucuyu başlatın. İsteğe bağlı parametreler port ve en fazla istemci sayısıdır:
+
+```powershell
+java -cp out com.wirelesschat.server.ChatServerMain 5000 100
+```
+
+Proje klasöründe ikinci bir PowerShell penceresi açıp istemciyi başlatın:
+
+```powershell
+java -cp out com.wirelesschat.client.ChatClientMain
+```
+
+Daha fazla istemci açmak için istemci komutunu başka bir terminalde yeniden çalıştırın. Bağlantı ekranında `localhost` ve `5000` portunu kullanın. Sohbet ederken sunucu terminali açık kalmalıdır.
+
 ## Proje yapısı
 
 - `server` — sunucu başlangıcı ve kanal yönetimi

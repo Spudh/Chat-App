@@ -31,6 +31,31 @@ Double-click `start_chat.bat` to compile the application, start the server, and 
 
 In the client, enter the host, port, and username, then select **Connect**. Use the message box to chat and **Go channel** to switch channels.
 
+### Manual terminal launch
+
+Open PowerShell in the project folder. Compile the Java source files:
+
+```powershell
+New-Item -ItemType Directory -Force out | Out-Null
+$javaFiles = Get-ChildItem -Path src\main\java -Recurse -Filter *.java | ForEach-Object { $_.FullName }
+javac -d out $javaFiles
+if ($LASTEXITCODE -ne 0) { throw "Compilation failed." }
+```
+
+In the same terminal, start the server. The optional arguments are the port and maximum number of clients:
+
+```powershell
+java -cp out com.wirelesschat.server.ChatServerMain 5000 100
+```
+
+Open a second PowerShell window in the project folder and start a client:
+
+```powershell
+java -cp out com.wirelesschat.client.ChatClientMain
+```
+
+Run the client command again in another terminal to open more clients. Connect to `localhost` on port `5000` when prompted. Keep the server terminal open while chatting.
+
 ## Project structure
 
 - `server` — server startup and channel management

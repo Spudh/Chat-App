@@ -21,14 +21,14 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 Write-Host "[2/3] Starting server in a new terminal..."
-$serverCommand = "Set-Location '$projectRoot'; java -cp out com.projectmidterm.server.ChatServerMain $Port $MaxClients"
+$serverCommand = "Set-Location '$projectRoot'; java -cp out com.wirelesschat.server.ChatServerMain $Port $MaxClients"
 Start-Process powershell -ArgumentList "-NoExit", "-Command", $serverCommand | Out-Null
 
 Start-Sleep -Seconds 1
 
 Write-Host "[3/3] Starting $ClientCount client window(s)..."
 for ($i = 1; $i -le $ClientCount; $i++) {
-    Start-Process javaw -ArgumentList "-cp", "out", "com.projectmidterm.client.ChatClientMain" -WorkingDirectory $projectRoot | Out-Null
+    Start-Process javaw -ArgumentList "-cp", "out", "com.wirelesschat.client.ChatClientMain" -WorkingDirectory $projectRoot | Out-Null
 }
 
 Write-Host "Done. Server and client windows are running."
